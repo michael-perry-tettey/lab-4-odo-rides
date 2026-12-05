@@ -48,27 +48,62 @@ public class BatchTally {
             case "generate" -> generate();
             case "stress" -> stress(args.length > 1 ? Integer.parseInt(args[1]) : 200,
                                     args.length > 2 ? Integer.parseInt(args[2]) : 16);
-            default -> new BatchTally().runOnce();
+            default -> {
+                try {
+                    new BatchTally().runOnce();
+                } catch (SettlementException e) {
+                    // Nothing has been printed to stdout yet: a failed run produces no
+                    // payout figures at all, only this message and a non-zero exit code.
+                    System.err.println("SETTLEMENT FAILED, no payout figures produced: " + e.getMessage());
+                    System.exit(1);
+                }
+            }
         }
     }
+
+    // Settlement could not produce a complete, trustworthy result. Never caught and
+    // ignored: the only safe response is to report nothing and fail the run.
+    static final class SettlementException extends Exception {
+        private static final long serialVersionUID = 1L;
+        SettlementException(String message) { super(message); }
+        SettlementException(String message, Throwable cause) { super(message, cause); }
+    }
+
+    // How long the whole day's settlement may take before it is abandoned.
+    static final long TIMEOUT_MINUTES = 1;
 
     // What one log file contributes. Built by exactly one worker thread from local state,
     // then handed back through a Future: nothing here is ever shared while it is mutable.
     record FileTally(Map<String, Long> earnings, long poolFares, Set<String> poolNotes) {}
 
-    // Read one log file and return its tally. Touches no shared state.
-    static FileTally processFile(Path f) {
+    // Read one log file and return its tally. Touches no shared state. Any problem (an
+    // unreadable file, a malformed line) is thrown, never printed and skipped: a skipped
+    // file or line is money missing from someone's pay.
+    static FileTally processFile(Path f) throws IOException {
         Map<String, Long> earnings = new HashMap<>();
         long fileFares = 0;
         Set<String> notes = new HashSet<>();
         try (BufferedReader r = openLog(f)) {
             String line;
+            int lineNo = 0;
             while ((line = r.readLine()) != null) {
-                String[] p = line.split(",");
+                lineNo++;
+                if (line.isBlank()) continue;   // carries no trip, so no money
+                String[] p = line.split(",", -1);
+                if (p.length != 4) {
+                    throw new IllegalArgumentException(f.getFileName() + " line " + lineNo
+                            + ": expected 4 fields, found " + p.length + ": \"" + line + "\"");
+                }
                 String key = p[0];
                 String id = p[1];
                 String type = p[2];
-                long value = Long.parseLong(p[3]);
+                long value;
+                try {
+                    value = Long.parseLong(p[3]);
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException(f.getFileName() + " line " + lineNo
+                            + ": fare is not a whole number of pesewas: \"" + p[3] + "\"", e);
+                }
                 if (type.equals("STANDARD")) {
                     earnings.merge(key, value * 80 / 100, Long::sum);
                 } else if (type.equals("POOL")) {
@@ -77,24 +112,44 @@ public class BatchTally {
                     notes.add("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
                 }
             }
-        } catch (IOException e) {
-            System.out.println("could not read " + f + ": " + e.getMessage());
         }
         return new FileTally(earnings, fileFares, notes);
     }
 
     // Fan the files out to a pool, then merge each file's tally on this thread only.
     // Future.get() gives the happens-before edge that makes each worker's result visible,
-    // and rethrows anything a worker threw instead of letting it die silently.
-    Settlement tally(int threads) throws Exception {
+    // and rethrows anything a worker threw instead of letting it die silently. The result
+    // is all or nothing: one failed or unfinished file fails the whole settlement.
+    Settlement tally(int threads) throws SettlementException, InterruptedException {
+        List<Path> files;
+        try {
+            files = listData(dataDir);
+        } catch (IOException e) {
+            throw new SettlementException("cannot list trip logs in " + dataDir + ": " + e, e);
+        }
+        if (files.isEmpty()) {
+            throw new SettlementException("no trip logs (*.log) found in " + dataDir.toAbsolutePath());
+        }
         List<Callable<FileTally>> work = new ArrayList<>();
-        for (Path f : listData(dataDir)) work.add(() -> processFile(f));
+        for (Path f : files) work.add(() -> processFile(f));
+
         Map<String, Long> totals = new HashMap<>();
         long poolFares = 0;
         Set<String> poolNotes = new HashSet<>();
         try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
-            for (Future<FileTally> result : pool.invokeAll(work)) {
-                FileTally t = result.get();
+            // invokeAll cancels any task still running when the timeout expires.
+            List<Future<FileTally>> results = pool.invokeAll(work, TIMEOUT_MINUTES, TimeUnit.MINUTES);
+            for (int i = 0; i < results.size(); i++) {
+                FileTally t;
+                try {
+                    t = results.get(i).get();
+                } catch (CancellationException e) {
+                    throw new SettlementException(files.get(i).getFileName() + " was not finished within "
+                            + TIMEOUT_MINUTES + " minute(s); settlement abandoned", e);
+                } catch (ExecutionException e) {
+                    throw new SettlementException("failed on " + files.get(i).getFileName() + ": "
+                            + e.getCause().getMessage(), e.getCause());
+                }
                 t.earnings().forEach((driver, pesewas) -> totals.merge(driver, pesewas, Long::sum));
                 poolFares += t.poolFares();
                 poolNotes.addAll(t.poolNotes());
