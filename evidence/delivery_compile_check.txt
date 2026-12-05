@@ -1,6 +1,6 @@
 # Simulated: add `record Delivery` to Trip and its permits list, change nothing else.
 $ javac -d out src/main/java/*.java
-src/main/java/BatchTally.java:122: error: the switch statement does not cover all possible input values
+src/main/java/BatchTally.java:128: error: the switch statement does not cover all possible input values
         switch (trip) {
         ^
   missing patterns:

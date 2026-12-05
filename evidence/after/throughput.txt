@@ -1,0 +1,14 @@
+# Wall-clock time of 'stress 300 <threads>' after the fix (10-core machine, includes JVM start).
+# Shows the fix kept the work parallel rather than serialising it.
+threads=1  --- 300 runs on 1 threads: 0 wrong, 0 with a crashed worker, 300 correct
+threads=1  --- log readers opened: 45000, closed: 45000
+threads=1  real 1.45
+threads=4  --- 300 runs on 4 threads: 0 wrong, 0 with a crashed worker, 300 correct
+threads=4  --- log readers opened: 45000, closed: 45000
+threads=4  real 0.84
+threads=8  --- 300 runs on 8 threads: 0 wrong, 0 with a crashed worker, 300 correct
+threads=8  --- log readers opened: 45000, closed: 45000
+threads=8  real 0.77
+threads=16  --- 300 runs on 16 threads: 0 wrong, 0 with a crashed worker, 300 correct
+threads=16  --- log readers opened: 45000, closed: 45000
+threads=16  real 0.92
