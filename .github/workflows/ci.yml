@@ -39,7 +39,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Compile
-        run: javac -d target/classes $(find src/main/java -name '*.java')
+        run: javac -d target/classes src/main/java/*.java
       - name: Run stress harness
         shell: bash -o pipefail {0}
         run: scripts/stress-gate.sh ${{ matrix.runs }} ${{ matrix.threads }} | tee stress-${{ matrix.runs }}x${{ matrix.threads }}.txt
