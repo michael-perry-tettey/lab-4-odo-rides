@@ -39,6 +39,7 @@ jobs:
       - name: Compile
         run: javac -d target/classes $(find src/main/java -name '*.java')
       - name: Run stress harness
+        shell: bash -o pipefail {0}
         run: scripts/stress-gate.sh ${{ matrix.runs }} ${{ matrix.threads }} | tee stress-${{ matrix.runs }}x${{ matrix.threads }}.txt
       - name: Upload stress output
         if: always()
