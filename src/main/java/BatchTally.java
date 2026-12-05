@@ -77,43 +77,69 @@ public class BatchTally {
     record FileTally(Map<String, Long> earnings, long poolFares, Set<String> poolNotes) {}
 
     // Read one log file and return its tally. Touches no shared state. Any problem (an
-    // unreadable file, a malformed line) is thrown, never printed and skipped: a skipped
-    // file or line is money missing from someone's pay.
+    // unreadable file, a malformed line, an unknown trip type) is thrown, never printed and
+    // skipped: a skipped file or line is money missing from someone's pay.
     static FileTally processFile(Path f) throws IOException {
-        Map<String, Long> earnings = new HashMap<>();
-        long fileFares = 0;
-        Set<String> notes = new HashSet<>();
+        FileAccumulator acc = new FileAccumulator();
         try (BufferedReader r = openLog(f)) {
             String line;
             int lineNo = 0;
             while ((line = r.readLine()) != null) {
                 lineNo++;
                 if (line.isBlank()) continue;   // carries no trip, so no money
-                String[] p = line.split(",", -1);
-                if (p.length != 4) {
-                    throw new IllegalArgumentException(f.getFileName() + " line " + lineNo
-                            + ": expected 4 fields, found " + p.length + ": \"" + line + "\"");
-                }
-                String key = p[0];
-                String id = p[1];
-                String type = p[2];
-                long value;
+                Trip trip;
                 try {
-                    value = Long.parseLong(p[3]);
-                } catch (NumberFormatException e) {
-                    throw new IllegalArgumentException(f.getFileName() + " line " + lineNo
-                            + ": fare is not a whole number of pesewas: \"" + p[3] + "\"", e);
+                    trip = parseLine(line);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException(f.getFileName() + " line " + lineNo + ": "
+                            + e.getMessage(), e);
                 }
-                if (type.equals("STANDARD")) {
-                    earnings.merge(key, value * 80 / 100, Long::sum);
-                } else if (type.equals("POOL")) {
-                    earnings.merge(key, value * 70 / 100, Long::sum);
-                    fileFares += value;
-                    notes.add("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
-                }
+                settle(trip, acc);
             }
         }
-        return new FileTally(earnings, fileFares, notes);
+        return acc.toTally();
+    }
+
+    // driver,tripId,TYPE,farePesewas
+    static Trip parseLine(String line) {
+        String[] p = line.split(",", -1);
+        if (p.length != 4) {
+            throw new IllegalArgumentException("expected 4 fields, found " + p.length + ": \"" + line + "\"");
+        }
+        long fare;
+        try {
+            fare = Long.parseLong(p[3]);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("fare is not a whole number of pesewas: \"" + p[3] + "\"", e);
+        }
+        return Trip.of(p[2], p[0], p[1], fare);
+    }
+
+    // The settlement rules: what each kind of trip pays its driver and adds to the reports.
+    // No default branch, on purpose: a new kind of Trip does not compile until it has a rule
+    // here. Shares are truncated to whole pesewas per trip, exactly as the original did.
+    static void settle(Trip trip, FileAccumulator acc) {
+        switch (trip) {
+            case Trip.Standard s -> acc.pay(s.driver(), s.fare() * 80 / 100);
+            case Trip.Pool p -> {
+                acc.pay(p.driver(), p.fare() * 70 / 100);
+                acc.poolFares += p.fare();
+                acc.poolNotes.add("Pool trip " + p.tripId() + " for " + p.driver() + ": fare " + p.fare()
+                        + ", driver share 70%");
+            }
+        }
+    }
+
+    // Running totals for one file. Confined to the single worker thread that reads that
+    // file, then frozen into a FileTally.
+    static final class FileAccumulator {
+        final Map<String, Long> earnings = new HashMap<>();
+        long poolFares;
+        final Set<String> poolNotes = new HashSet<>();
+
+        void pay(String driver, long pesewas) { earnings.merge(driver, pesewas, Long::sum); }
+
+        FileTally toTally() { return new FileTally(Map.copyOf(earnings), poolFares, Set.copyOf(poolNotes)); }
     }
 
     // Fan the files out to a pool, then merge each file's tally on this thread only.
