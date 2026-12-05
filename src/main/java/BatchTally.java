@@ -26,10 +26,13 @@ public class BatchTally {
 
     // The day's result: pesewas earned per driver, pool fares collected, and one
     // settlement note per pool trip. Immutable, so it is safe to hand to any thread.
-    record Settlement(Map<String, Long> totals, long poolFares, Set<String> poolNotes) {
+    // statements: the per-driver breakdown behind totals, for finance and driver queries.
+    record Settlement(Map<String, Long> totals, long poolFares, Set<String> poolNotes,
+                      Map<String, DriverStatement> statements) {
         Settlement {
             totals = Map.copyOf(totals);
             poolNotes = Set.copyOf(poolNotes);
+            statements = Map.copyOf(statements);
         }
         long grandTotal() {
             long grand = 0;
@@ -74,7 +77,10 @@ public class BatchTally {
 
     // What one log file contributes. Built by exactly one worker thread from local state,
     // then handed back through a Future: nothing here is ever shared while it is mutable.
-    record FileTally(Map<String, Long> earnings, long poolFares, Set<String> poolNotes) {}
+    // tripSources maps each trip id to where it was read ("file line n"), so a trip that
+    // appears twice can be reported with both locations.
+    record FileTally(Map<String, Long> earnings, long poolFares, Set<String> poolNotes,
+                     Map<String, String> tripSources, Map<String, DriverStatement> statements) {}
 
     // Read one log file and return its tally. Touches no shared state. Any problem (an
     // unreadable file, a malformed line, an unknown trip type) is thrown, never printed and
@@ -87,14 +93,14 @@ public class BatchTally {
             while ((line = r.readLine()) != null) {
                 lineNo++;
                 if (line.isBlank()) continue;   // carries no trip, so no money
-                Trip trip;
+                String location = f.getFileName() + " line " + lineNo;
                 try {
-                    trip = parseLine(line);
+                    Trip trip = parseLine(line);
+                    acc.recordTrip(trip, location);
+                    settle(trip, acc);
                 } catch (IllegalArgumentException e) {
-                    throw new IllegalArgumentException(f.getFileName() + " line " + lineNo + ": "
-                            + e.getMessage(), e);
+                    throw new IllegalArgumentException(location + ": " + e.getMessage(), e);
                 }
-                settle(trip, acc);
             }
         }
         return acc.toTally();
@@ -120,9 +126,9 @@ public class BatchTally {
     // here. Shares are truncated to whole pesewas per trip, exactly as the original did.
     static void settle(Trip trip, FileAccumulator acc) {
         switch (trip) {
-            case Trip.Standard s -> acc.pay(s.driver(), s.fare() * 80 / 100);
+            case Trip.Standard s -> acc.pay(s, s.fare() * 80 / 100);
             case Trip.Pool p -> {
-                acc.pay(p.driver(), p.fare() * 70 / 100);
+                acc.pay(p, p.fare() * 70 / 100);
                 acc.poolFares += p.fare();
                 acc.poolNotes.add("Pool trip " + p.tripId() + " for " + p.driver() + ": fare " + p.fare()
                         + ", driver share 70%");
@@ -136,10 +142,28 @@ public class BatchTally {
         final Map<String, Long> earnings = new HashMap<>();
         long poolFares;
         final Set<String> poolNotes = new HashSet<>();
+        final Map<String, String> tripSources = new HashMap<>();
+        final Map<String, DriverStatement> statements = new HashMap<>();
 
-        void pay(String driver, long pesewas) { earnings.merge(driver, pesewas, Long::sum); }
+        // A trip id may be settled once. A repeated id means a repeated or re-sent log, and
+        // paying it again would pay the driver twice for one ride.
+        void recordTrip(Trip trip, String location) {
+            String earlier = tripSources.putIfAbsent(trip.tripId(), location);
+            if (earlier != null) {
+                throw new IllegalArgumentException("trip " + trip.tripId() + " was already read at " + earlier
+                        + "; refusing to pay it twice");
+            }
+        }
 
-        FileTally toTally() { return new FileTally(Map.copyOf(earnings), poolFares, Set.copyOf(poolNotes)); }
+        void pay(Trip trip, long pesewas) {
+            earnings.merge(trip.driver(), pesewas, Long::sum);
+            statements.merge(trip.driver(), DriverStatement.of(trip, pesewas), DriverStatement::plus);
+        }
+
+        FileTally toTally() {
+            return new FileTally(Map.copyOf(earnings), poolFares, Set.copyOf(poolNotes),
+                    Map.copyOf(tripSources), Map.copyOf(statements));
+        }
     }
 
     // Fan the files out to a pool, then merge each file's tally on this thread only.
@@ -162,6 +186,8 @@ public class BatchTally {
         Map<String, Long> totals = new HashMap<>();
         long poolFares = 0;
         Set<String> poolNotes = new HashSet<>();
+        Map<String, String> tripSources = new HashMap<>();
+        Map<String, DriverStatement> statements = new HashMap<>();
         try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
             // invokeAll cancels any task still running when the timeout expires.
             List<Future<FileTally>> results = pool.invokeAll(work, TIMEOUT_MINUTES, TimeUnit.MINUTES);
@@ -179,13 +205,32 @@ public class BatchTally {
                 t.earnings().forEach((driver, pesewas) -> totals.merge(driver, pesewas, Long::sum));
                 poolFares += t.poolFares();
                 poolNotes.addAll(t.poolNotes());
+                for (Map.Entry<String, String> trip : t.tripSources().entrySet()) {
+                    String earlier = tripSources.putIfAbsent(trip.getKey(), trip.getValue());
+                    if (earlier != null) {
+                        throw new SettlementException("trip " + trip.getKey() + " appears at " + earlier
+                                + " and again at " + trip.getValue() + "; refusing to pay it twice");
+                    }
+                }
+                t.statements().forEach((driver, st) -> statements.merge(driver, st, DriverStatement::plus));
             }
         }
-        return new Settlement(totals, poolFares, poolNotes);
+        return new Settlement(totals, poolFares, poolNotes, statements);
     }
+
+    // Where run writes the per-driver statement that backs the printed totals.
+    static final Path STATEMENT = Paths.get("settlement-statement.csv");
 
     void runOnce() throws Exception {
         Settlement s = tally(8);
+        // Written before anything is printed: if the statement cannot be written, no
+        // figures are reported without the breakdown that explains them.
+        try {
+            DriverStatement.writeCsv(STATEMENT, s.statements().values());
+        } catch (UncheckedIOException e) {
+            throw new SettlementException(e.getMessage(), e);
+        }
+        System.err.println("Driver statement written to " + STATEMENT.toAbsolutePath());
         System.out.println("Earnings per driver (pesewas):");
         new TreeMap<>(s.totals()).forEach((k, v) -> System.out.println("  " + k + ": " + v));
         System.out.println("Pool fares collected: " + s.poolFares() + " (" + s.poolNotes().size() + " pool trips)");
