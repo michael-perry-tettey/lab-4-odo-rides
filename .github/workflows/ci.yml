@@ -18,6 +18,8 @@ jobs:
           cache: maven
       - name: Compile, unit tests, SpotBugs
         run: mvn -B -ntp verify
+      - name: Report is byte-for-byte what the original reports
+        run: java -cp target/classes BatchTally run | diff -u evidence/golden_run_output.txt -
 
   stress:
     name: Stress gate (${{ matrix.runs }} runs x ${{ matrix.threads }} threads)

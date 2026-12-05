@@ -16,10 +16,27 @@ public class BatchTally {
     static final int RECORDS_PER_FILE = 60;
     static final Path DATA = Paths.get("data");
 
-    // Shared tallies. These are final, so they are safe to share... right?
-    final Map<String, Long> totals = new HashMap<>();   // pesewas earned per driver
-    long poolFares = 0;                                   // pool fares collected, for the pool report
-    final List<String> warnings = new ArrayList<>();     // one settlement note per pool trip
+    // The job holds no mutable tallies. The original kept them in shared fields marked
+    // final, but final fixes the reference, not the contents, so it never made them safe
+    // to share. Each run now returns its result as an immutable Settlement instead.
+    final Path dataDir;
+
+    BatchTally() { this(DATA); }
+    BatchTally(Path dataDir) { this.dataDir = dataDir; }
+
+    // The day's result: pesewas earned per driver, pool fares collected, and one
+    // settlement note per pool trip. Immutable, so it is safe to hand to any thread.
+    record Settlement(Map<String, Long> totals, long poolFares, Set<String> poolNotes) {
+        Settlement {
+            totals = Map.copyOf(totals);
+            poolNotes = Set.copyOf(poolNotes);
+        }
+        long grandTotal() {
+            long grand = 0;
+            for (long v : totals.values()) grand += v;
+            return grand;
+        }
+    }
 
     // Counts every log reader opened and closed. The stress mode reports them.
     static final AtomicInteger READERS_OPENED = new AtomicInteger();
@@ -35,8 +52,15 @@ public class BatchTally {
         }
     }
 
-    // Read one log file and add its records to the shared tallies.
-    void processFile(Path f) {
+    // What one log file contributes. Built by exactly one worker thread from local state,
+    // then handed back through a Future: nothing here is ever shared while it is mutable.
+    record FileTally(Map<String, Long> earnings, long poolFares, Set<String> poolNotes) {}
+
+    // Read one log file and return its tally. Touches no shared state.
+    static FileTally processFile(Path f) {
+        Map<String, Long> earnings = new HashMap<>();
+        long fileFares = 0;
+        Set<String> notes = new HashSet<>();
         try (BufferedReader r = openLog(f)) {
             String line;
             while ((line = r.readLine()) != null) {
@@ -46,43 +70,45 @@ public class BatchTally {
                 String type = p[2];
                 long value = Long.parseLong(p[3]);
                 if (type.equals("STANDARD")) {
-                    totals.put(key, totals.getOrDefault(key, 0L) + value * 80 / 100);
+                    earnings.merge(key, value * 80 / 100, Long::sum);
                 } else if (type.equals("POOL")) {
-                    totals.put(key, totals.getOrDefault(key, 0L) + value * 70 / 100);
-                    poolFares = poolFares + value;
-                    addWarning("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
+                    earnings.merge(key, value * 70 / 100, Long::sum);
+                    fileFares += value;
+                    notes.add("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
                 }
             }
         } catch (IOException e) {
             System.out.println("could not read " + f + ": " + e.getMessage());
         }
+        return new FileTally(earnings, fileFares, notes);
     }
 
-    void addWarning(String msg) {
-        boolean seen = false;
-        for (String w : warnings) {
-            if (w.equals(msg)) { seen = true; break; }
+    // Fan the files out to a pool, then merge each file's tally on this thread only.
+    // Future.get() gives the happens-before edge that makes each worker's result visible,
+    // and rethrows anything a worker threw instead of letting it die silently.
+    Settlement tally(int threads) throws Exception {
+        List<Callable<FileTally>> work = new ArrayList<>();
+        for (Path f : listData(dataDir)) work.add(() -> processFile(f));
+        Map<String, Long> totals = new HashMap<>();
+        long poolFares = 0;
+        Set<String> poolNotes = new HashSet<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            for (Future<FileTally> result : pool.invokeAll(work)) {
+                FileTally t = result.get();
+                t.earnings().forEach((driver, pesewas) -> totals.merge(driver, pesewas, Long::sum));
+                poolFares += t.poolFares();
+                poolNotes.addAll(t.poolNotes());
+            }
         }
-        if (!seen) warnings.add(msg);
-    }
-
-    long tally(int threads) throws Exception {
-        totals.clear(); poolFares = 0; warnings.clear();
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        for (Path f : listData()) pool.execute(() -> processFile(f));
-        pool.shutdown();
-        pool.awaitTermination(1, TimeUnit.MINUTES);
-        long grand = 0;
-        for (long v : totals.values()) grand += v;
-        return grand;
+        return new Settlement(totals, poolFares, poolNotes);
     }
 
     void runOnce() throws Exception {
-        long grand = tally(8);
+        Settlement s = tally(8);
         System.out.println("Earnings per driver (pesewas):");
-        new TreeMap<>(totals).forEach((k, v) -> System.out.println("  " + k + ": " + v));
-        System.out.println("Pool fares collected: " + poolFares + " (" + warnings.size() + " pool trips)");
-        System.out.println("Total paid to drivers: " + grand);
+        new TreeMap<>(s.totals()).forEach((k, v) -> System.out.println("  " + k + ": " + v));
+        System.out.println("Pool fares collected: " + s.poolFares() + " (" + s.poolNotes().size() + " pool trips)");
+        System.out.println("Total paid to drivers: " + s.grandTotal());
     }
 
     static BufferedReader openLog(Path f) throws IOException {
@@ -95,9 +121,9 @@ public class BatchTally {
         };
     }
 
-    static List<Path> listData() throws IOException {
+    static List<Path> listData(Path dir) throws IOException {
         List<Path> out = new ArrayList<>();
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(DATA, "*.log")) {
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir, "*.log")) {
             for (Path p : ds) out.add(p);
         }
         out.sort(Comparator.naturalOrder());
@@ -150,15 +176,15 @@ public class BatchTally {
         int wrong = 0, crashedRuns = 0, shown = 0;
         for (int i = 0; i < runs; i++) {
             int before = crashedWorkers.get();
-            BatchTally job = new BatchTally();
-            long grand = job.tally(threads);
+            Settlement job = new BatchTally().tally(threads);
+            long grand = job.grandTotal();
             boolean crashed = crashedWorkers.get() > before;
-            boolean bad = grand != expGrand || job.poolFares != expScalar || job.warnings.size() != expWarnings;
+            boolean bad = grand != expGrand || job.poolFares() != expScalar || job.poolNotes().size() != expWarnings;
             if (crashed) crashedRuns++;
             if (bad) wrong++;
             if ((crashed || bad) && shown++ < 10) {
                 System.out.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
-                        + job.poolFares + " (expected " + expScalar + "), pool settlement notes " + job.warnings.size()
+                        + job.poolFares() + " (expected " + expScalar + "), pool settlement notes " + job.poolNotes().size()
                         + " (expected " + expWarnings + ")" + (crashed ? ", a worker thread crashed" : ""));
             }
         }
