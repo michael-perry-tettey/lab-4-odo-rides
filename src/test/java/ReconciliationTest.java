@@ -48,13 +48,22 @@ class ReconciliationTest {
                 "TOTAL,2,2,4,5000,3650"), DriverStatement.toCsv(s.statements().values()));
     }
 
-    // On the real day's data the statement must agree with the reported totals, driver by driver.
+    // On the real day's data the statement must agree with the reported totals, driver by driver,
+    // and account for every trip line in the logs.
     @Test
     void statementsAgreeWithTotalsOnTheSampleData() throws Exception {
-        BatchTally.Settlement s = new BatchTally().tally(16);
+        Path day = TestData.sampleDay();
+        BatchTally.Settlement s = new BatchTally(day).tally(16);
         assertEquals(s.totals().keySet(), s.statements().keySet());
         s.totals().forEach((driver, pesewas) -> assertEquals(pesewas, s.statements().get(driver).earned(), driver));
-        int trips = s.statements().values().stream().mapToInt(DriverStatement::totalTrips).sum();
-        assertEquals(BatchTally.FILES * BatchTally.RECORDS_PER_FILE, trips);
+
+        long tripLines = 0;
+        for (Path log : BatchTally.listData(day)) {
+            try (var lines = Files.lines(log)) {
+                tripLines += lines.filter(line -> !line.isBlank()).count();
+            }
+        }
+        int settledTrips = s.statements().values().stream().mapToInt(DriverStatement::totalTrips).sum();
+        assertEquals(tripLines, settledTrips);
     }
 }

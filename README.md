@@ -39,8 +39,25 @@ scripts/stress-gate.sh 500 16
 java -cp target/classes BatchTally generate
 ```
 
+## Configuration
+
+Each setting defaults to the original behaviour and can be overridden with a system property:
+
+| Property | Default | Meaning |
+|---|---|---|
+| `odo.dataDir` | `data` | Directory of the day's `*.log` files (and `EXPECTED.txt` for `stress`) |
+| `odo.statementFile` | `settlement-statement.csv` | Where `run` writes the per-driver statement |
+| `odo.timeout` | `PT1M` | ISO-8601 duration the whole settlement may take before it is abandoned |
+
+```bash
+java -Dodo.dataDir=/srv/odo/logs/2026-12-05 -Dodo.statementFile=/srv/odo/out/statement.csv \
+     -Dodo.timeout=PT10M -cp target/classes BatchTally run
+```
+
+## When settlement fails
+
 If the day's data cannot be settled completely (an unreadable file, a malformed line, an
-unknown trip type, a trip that appears twice, a timeout), `run` prints **no** figures. It
+unknown trip type, a trip that appears twice, an overflowing fare, a timeout), `run` prints **no** figures. It
 writes `SETTLEMENT FAILED, no payout figures produced: <reason>` to stderr, naming the file
 and line, and exits with status 1.
 
@@ -59,7 +76,10 @@ harness at 1, 8, 16 and 32 threads on every pull request.
 
 | File | Role |
 |---|---|
-| `src/main/java/BatchTally.java` | The job: parallel per-file tally, merge, settlement rules (`settle`), report, stress harness |
+| `src/main/java/BatchTally.java` | The job: parallel per-file tally, merge, settlement rules (`settle`), report |
 | `src/main/java/Trip.java` | Sealed trip model: one record per kind of trip, and parsing of type codes |
 | `src/main/java/DriverStatement.java` | Per-driver statement and its CSV |
-| `src/test/java/` | Concurrency, failure, trip-model and reconciliation tests |
+| `src/main/java/SettlementSettings.java` | Data directory, statement file and timeout, with defaults |
+| `src/main/java/StressHarness.java` | The provided stress harness (`stress` command) |
+| `src/main/java/SampleDataGenerator.java` | Sample day and its expected answer (`generate` command) |
+| `src/test/java/` | Concurrency, failure, trip-model, reconciliation and settings tests |
