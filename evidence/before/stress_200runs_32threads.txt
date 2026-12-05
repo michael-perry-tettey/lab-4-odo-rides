@@ -1,0 +1,13 @@
+$ java -cp target/classes BatchTally stress 200 32
+run 0: grand 20635804 (expected 31961066), pool fares 1966037 (expected 2916834), pool settlement notes 358 (expected 662), a worker thread crashed
+run 1: grand 22043385 (expected 31961066), pool fares 2068270 (expected 2916834), pool settlement notes 396 (expected 662), a worker thread crashed
+run 2: grand 21823687 (expected 31961066), pool fares 2040902 (expected 2916834), pool settlement notes 392 (expected 662), a worker thread crashed
+run 3: grand 31076174 (expected 31961066), pool fares 2833792 (expected 2916834), pool settlement notes 561 (expected 662)
+run 4: grand 30832038 (expected 31961066), pool fares 2825623 (expected 2916834), pool settlement notes 533 (expected 662)
+run 5: grand 22758524 (expected 31961066), pool fares 2073618 (expected 2916834), pool settlement notes 368 (expected 662), a worker thread crashed
+run 6: grand 28611751 (expected 31961066), pool fares 2633579 (expected 2916834), pool settlement notes 460 (expected 662), a worker thread crashed
+run 7: grand 30568346 (expected 31961066), pool fares 2819788 (expected 2916834), pool settlement notes 505 (expected 662)
+run 8: grand 31012912 (expected 31961066), pool fares 2843255 (expected 2916834), pool settlement notes 460 (expected 662)
+run 9: grand 17543646 (expected 31961066), pool fares 1618978 (expected 2916834), pool settlement notes 246 (expected 662), a worker thread crashed
+--- 200 runs on 32 threads: 200 wrong, 62 with a crashed worker, 0 correct
+--- log readers opened: 30000, closed: 0

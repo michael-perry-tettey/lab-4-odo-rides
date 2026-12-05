@@ -1,0 +1,3 @@
+$ java -cp target/classes BatchTally stress 20 1
+--- 20 runs on 1 threads: 0 wrong, 0 with a crashed worker, 20 correct
+--- log readers opened: 3000, closed: 0
