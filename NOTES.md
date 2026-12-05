@@ -180,13 +180,28 @@ The work is still parallel: `stress 300` takes 1.45 s on one thread and about 0.
 and JVM start-up, so a bigger speedup isn't expected.
 
 ### Failures: all or nothing
-`tally` uses `invokeAll(work, 1, MINUTES)`, which cancels anything unfinished at the deadline.
+`tally` uses `invokeAll` with a deadline (one minute by default, as in the original, and
+configurable via `odo.timeout` so a legitimately bigger day can be given longer rather than
+abandoned). It cancels anything unfinished at the deadline.
 A cancelled or failed file becomes a `SettlementException` naming the file (and the line, for
 bad data). `run` builds the complete settlement before printing anything; on failure it
 prints `SETTLEMENT FAILED, no payout figures produced: <reason>` to stderr and exits 1. A
 scheduler or payout script can't mistake a failed run for a successful one, and there are
 never partial totals to pay from. An empty or missing data directory also fails, rather than
-paying everyone 0.
+paying everyone 0. Shares and totals use `Math.multiplyExact` / `Math.addExact`, so a fare
+large enough to overflow a `long` stops the run at its line instead of wrapping silently into
+a wrong (even negative) payout.
+
+### Structure
+- **The settlement rules are a pure function:** `settle(Trip) -> TripSettlement` (driver share,
+  pool fare, optional pool note). `FileAccumulator` only stores results. The rules are tested
+  directly, with no files or threads involved.
+- **The job is separate from its tooling.** `BatchTally` is the settlement job. The provided
+  stress harness lives in `StressHarness` and the sample-data generator in `SampleDataGenerator`.
+  The `stress` and `generate` commands are unchanged.
+- **Configuration is in one place.** `SettlementSettings` holds the data directory, the
+  statement file and the timeout. Each defaults to the original behaviour and can be overridden
+  with a system property (`odo.dataDir`, `odo.statementFile`, `odo.timeout`).
 
 ### Kept exactly as the original
 - **The printed report is byte-for-byte identical.** CI diffs `run` output against
@@ -195,8 +210,13 @@ paying everyone 0.
 - **Shares truncate to whole pesewas per trip** (`fare * 80 / 100`), as before. Rounding the
   daily total instead would change what drivers are paid, which is a business decision, not a
   bug fix. A test pins the existing behaviour.
-- **The stress harness logic is unchanged.** It reads the same three figures from the new
-  `Settlement` record instead of from fields.
+- **The stress harness checks the same three figures against `EXPECTED.txt` and prints the same
+  summary.** One deliberate change: the original counted crashed workers through a JVM-wide
+  default uncaught-exception handler, which would also count failures on unrelated threads, and
+  which a `Future`-based pool never triggers at all. A worker failure now reaches the harness
+  as the `SettlementException` from that run's `tally`, so each crash is counted for exactly the
+  run it happened in, with its reason. Checked on data with one bad line: `20 wrong, 20 with a
+  crashed worker`, each naming the file and line.
 
 ---
 
@@ -211,17 +231,18 @@ happens when someone adds deliveries:
    kind and refuses a switch that doesn't handle all of them. This is real compiler output
    from adding only the record ([delivery_compile_check.txt](evidence/delivery_compile_check.txt)):
    ```
-   src/main/java/BatchTally.java:128: error: the switch statement does not cover all possible input values
-           switch (trip) {
+   src/main/java/BatchTally.java:161: error: the switch expression does not cover all possible input values
+           return switch (trip) {
      missing patterns:
          Delivery _
    ```
    The engineer can't ship without deciding the delivery driver's share and what it adds to
    the reports.
 3. **Add its type code to `Trip.of`.** This is the one mapping the compiler can't check,
-   because it goes from text in a file to a type. `TripModelTest` walks
-   `Trip.class.getPermittedSubclasses()` and checks that each kind parses from its own code, so
-   forgetting this step fails the build.
+   because it goes from text in a file to a type. `TripModelTest` keeps one sample of every
+   kind and checks that each parses from its own code. A second test compares that list with
+   `Trip.class.getPermittedSubclasses()`, so a new kind without a sample, or without a parse
+   case, fails the build with a message saying what to add.
 4. **If a DELIVERY line reaches an old build anyway**, it stops the run with
    `unknown trip type "DELIVERY"` and the file and line. It is never skipped.
 5. **The driver statement gets a `trips_DELIVERY` column automatically** (columns come from
@@ -281,7 +302,7 @@ sealed model so it keeps working when DELIVERY arrives. The printed report is un
 | [evidence/delivery_compile_check.txt](evidence/delivery_compile_check.txt) | Adding a trip kind without rules does not compile |
 
 **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull request:
-- `mvn verify`: compile, 14 unit tests, and SpotBugs at max effort.
+- `mvn verify`: compile, 20 unit tests, and SpotBugs at max effort.
 - A byte-for-byte diff of the `run` output against the golden output.
 - The stress harness at 200×1, 500×8, 500×16 and 300×32 through
   [scripts/stress-gate.sh](scripts/stress-gate.sh), which fails on any wrong run, crashed
@@ -292,12 +313,15 @@ added the checks against the original code and they all failed. Each fix PR then
 share green, and from [PR #3](https://github.com/michael-perry-tettey/lab-4-odo-rides/pull/3)
 onwards everything has been green.
 
-Unit tests ([src/test/java](src/test/java)):
+Unit tests ([src/test/java](src/test/java)) find the sample day on the test classpath, so they
+pass from any working directory:
 - `BatchTallyConcurrencyTest`: 4, 16 and 64 threads, 50 times each, give exactly the
   single-threaded per-driver result.
 - `SettlementFailureTest`: a malformed line, a bad fare, an unreadable file, or an empty or
   missing directory each fail the whole run.
-- `TripModelTest`: every kind parses from its code, an unknown type stops the run, and
-  shares truncate per trip.
+- `TripModelTest`: every kind is sampled and parses from its code, the settlement rules
+  (including per-trip truncation), overflow is an error, and an unknown type stops the run.
+- `SettlementSettingsTest`: defaults match the original, every setting can be overridden, and
+  a day that outlives the timeout fails instead of reporting partial totals.
 - `ReconciliationTest`: duplicates are refused, the statement is exact, and on the sample day
   the statements equal the reported totals.

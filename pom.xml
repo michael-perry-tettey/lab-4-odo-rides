@@ -22,6 +22,14 @@
     </dependencies>
     <build>
         <finalName>odo-rides</finalName>
+        <!-- Tests find the sample day on the classpath (sample-data/), so they pass from any
+             working directory without keeping a second copy of the logs. -->
+        <testResources>
+            <testResource>
+                <directory>data</directory>
+                <targetPath>sample-data</targetPath>
+            </testResource>
+        </testResources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

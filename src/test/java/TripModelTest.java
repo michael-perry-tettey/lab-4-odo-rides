@@ -1,31 +1,55 @@
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class TripModelTest {
 
-    // Guards the one place the compiler cannot check: every permitted kind of Trip must
-    // be reachable from its log type code. Adding a record without a parse case fails here.
+    // One sample of every kind of trip. When a kind is added to Trip's permits list,
+    // sampleCoversEveryKindOfTrip fails until a sample is added here, and the sample then
+    // proves the new kind is wired into parsing.
+    static final List<Trip> ONE_OF_EACH_KIND = List.of(
+            new Trip.Standard("DRIVER_01", "T001-01", 1000),
+            new Trip.Pool("DRIVER_01", "T001-02", 1000));
+
     @Test
-    void everyKindOfTripCanBeParsedFromItsOwnTypeCode() throws Exception {
-        for (Class<?> kind : Trip.class.getPermittedSubclasses()) {
-            Trip sample = (Trip) kind.getDeclaredConstructor(String.class, String.class, long.class)
-                    .newInstance("DRIVER_01", "T001-01", 1000L);
-            Trip parsed = BatchTally.parseLine("DRIVER_01,T001-01," + sample.typeCode() + ",1000");
-            assertEquals(sample, parsed, "parse round-trip for " + kind.getSimpleName());
+    void sampleCoversEveryKindOfTrip() {
+        Set<Class<?>> sampled = ONE_OF_EACH_KIND.stream().map(Object::getClass).collect(Collectors.toSet());
+        Set<Class<?>> permitted = Set.of(Trip.class.getPermittedSubclasses());
+        assertEquals(permitted, sampled, "add a sample of every kind of Trip to ONE_OF_EACH_KIND");
+    }
+
+    // Guards the one place the compiler cannot check: text in a log file -> kind of trip.
+    @Test
+    void everyKindParsesFromItsOwnTypeCode() {
+        for (Trip sample : ONE_OF_EACH_KIND) {
+            String line = sample.driver() + "," + sample.tripId() + "," + sample.typeCode() + "," + sample.fare();
+            assertEquals(sample, BatchTally.parseLine(line), "parse round-trip for " + sample.typeCode());
         }
     }
 
+    // The settlement rules are a pure function, so they can be checked directly.
     @Test
-    void parsesKnownTypes() {
-        assertInstanceOf(Trip.Standard.class, BatchTally.parseLine("DRIVER_01,T1,STANDARD,2000"));
-        assertInstanceOf(Trip.Pool.class, BatchTally.parseLine("DRIVER_01,T1,POOL,2000"));
+    void settlementRules() {
+        assertEquals(new BatchTally.TripSettlement(1599, 0, Optional.empty()),
+                BatchTally.settle(new Trip.Standard("D", "T1", 1999)));   // 1599.2 -> 1599
+        assertEquals(new BatchTally.TripSettlement(1399, 1999,
+                        Optional.of("Pool trip T2 for D: fare 1999, driver share 70%")),
+                BatchTally.settle(new Trip.Pool("D", "T2", 1999)));       // 1399.3 -> 1399
+    }
+
+    @Test
+    void aFareTooLargeToSettleIsAnErrorNotAWrongNumber() {
+        assertThrows(ArithmeticException.class,
+                () -> BatchTally.settle(new Trip.Standard("D", "T1", Long.MAX_VALUE / 10)));
     }
 
     @TempDir Path dir;
@@ -40,9 +64,9 @@ class TripModelTest {
     }
 
     @Test
-    void sharesTruncateToWholePesewasPerTripLikeTheOriginal() throws Exception {
-        Files.writeString(dir.resolve("a.log"), "D,T1,STANDARD,1999\nD,T2,POOL,1999\n");
-        BatchTally.Settlement s = new BatchTally(dir).tally(1);
-        assertEquals(1599 + 1399, s.totals().get("D"));   // 1599.2 -> 1599, 1399.3 -> 1399
+    void overflowingFareStopsTheRunWithItsLocation() throws Exception {
+        Files.writeString(dir.resolve("a.log"), "D,T1,STANDARD," + Long.MAX_VALUE + "\n");
+        var e = assertThrows(BatchTally.SettlementException.class, () -> new BatchTally(dir).tally(1));
+        assertTrue(e.getMessage().contains("a.log line 1"), e.getMessage());
     }
 }

@@ -3,6 +3,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -29,7 +30,8 @@ record DriverStatement(String driver, Map<String, Integer> tripsByKind, long gro
         }
         Map<String, Integer> kinds = new HashMap<>(tripsByKind);
         other.tripsByKind.forEach((kind, n) -> kinds.merge(kind, n, Integer::sum));
-        return new DriverStatement(driver, kinds, grossFares + other.grossFares, earned + other.earned);
+        return new DriverStatement(driver, kinds, Math.addExact(grossFares, other.grossFares),
+                Math.addExact(earned, other.earned));
     }
 
     int totalTrips() {
@@ -41,7 +43,7 @@ record DriverStatement(String driver, Map<String, Integer> tripsByKind, long gro
     static List<String> toCsv(Collection<DriverStatement> statements) {
         TreeSet<String> kinds = new TreeSet<>();
         statements.forEach(s -> kinds.addAll(s.tripsByKind().keySet()));
-        List<String> rows = new java.util.ArrayList<>();
+        List<String> rows = new ArrayList<>();
         StringBuilder header = new StringBuilder("driver");
         kinds.forEach(k -> header.append(",trips_").append(k));
         header.append(",total_trips,gross_fares_pesewas,earned_pesewas");
