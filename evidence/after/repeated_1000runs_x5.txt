@@ -1,0 +1,45 @@
+$ java -cp target/classes BatchTally stress 1000 16   # repeat 1
+--- 1000 runs on 16 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 16   # repeat 2
+--- 1000 runs on 16 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 16   # repeat 3
+--- 1000 runs on 16 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 16   # repeat 4
+--- 1000 runs on 16 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 16   # repeat 5
+--- 1000 runs on 16 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 32   # repeat 1
+--- 1000 runs on 32 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 32   # repeat 2
+--- 1000 runs on 32 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 32   # repeat 3
+--- 1000 runs on 32 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 32   # repeat 4
+--- 1000 runs on 32 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 32   # repeat 5
+--- 1000 runs on 32 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 64   # repeat 1
+--- 1000 runs on 64 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 64   # repeat 2
+--- 1000 runs on 64 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 64   # repeat 3
+--- 1000 runs on 64 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 64   # repeat 4
+--- 1000 runs on 64 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
+$ java -cp target/classes BatchTally stress 1000 64   # repeat 5
+--- 1000 runs on 64 threads: 0 wrong, 0 with a crashed worker, 1000 correct
+--- log readers opened: 150000, closed: 150000
