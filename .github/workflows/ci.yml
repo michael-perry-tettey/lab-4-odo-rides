@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    name: Build, test and static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Compile, unit tests, SpotBugs
+        run: mvn -B -ntp verify
+
+  stress:
+    name: Stress gate (${{ matrix.runs }} runs x ${{ matrix.threads }} threads)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runs: 200, threads: 1 }
+          - { runs: 500, threads: 8 }
+          - { runs: 500, threads: 16 }
+          - { runs: 300, threads: 32 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile
+        run: javac -d target/classes $(find src/main/java -name '*.java')
+      - name: Run stress harness
+        shell: bash -o pipefail {0}
+        run: scripts/stress-gate.sh ${{ matrix.runs }} ${{ matrix.threads }} | tee stress-${{ matrix.runs }}x${{ matrix.threads }}.txt
+      - name: Upload stress output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-${{ matrix.runs }}x${{ matrix.threads }}
+          path: stress-*.txt
